@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#123f3b">
+<title>Free Choir Mixer</title>
+<style>
+:root{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;color:#17312e;background:#f4f7f5}
+*{box-sizing:border-box}body{margin:0;padding:18px;max-width:760px;margin:auto}
+header{background:#123f3b;color:white;padding:22px;border-radius:18px;margin-bottom:16px}
+h1{margin:0 0 6px;font-size:1.65rem}p{line-height:1.45}.sub{margin:0;color:#d7e9e4}
+.notice{background:#fff5d9;border:1px solid #ecd58c;padding:12px;border-radius:12px;margin:14px 0}
+.track{background:white;border:1px solid #dce7e2;border-radius:14px;padding:14px;margin:12px 0}
+.track h2{font-size:1.1rem;margin:0 0 8px}
+.controls{display:flex;gap:8px;flex-wrap:wrap;margin:10px 0}
+button{border:0;border-radius:10px;padding:11px 14px;font-weight:650;background:#176b5d;color:white}
+button.secondary{background:#e6efeb;color:#17312e}button.danger{background:#a83d3d}
+button:disabled{opacity:.45}
+input[type=range]{width:100%;accent-color:#176b5d}
+.status{font-size:.9rem;color:#536b65;min-height:1.3em}
+.master{background:#e7f0ec;border-radius:14px;padding:15px;margin-top:16px}
+footer{font-size:.85rem;color:#526760;margin:18px 0}
+</style>
+</head>
+<body>
+<header>
+<h1>🎶 Free Choir Mixer</h1>
+<p class="sub">Record your own Soprano, Alto, Tenor and Bass parts, then blend them together.</p>
+</header>
+<div class="notice"><strong>For best results:</strong> Use headphones while recording each new part, so the other voices do not leak into your microphone. Allow microphone access when asked. Your recordings stay on this device while this page is open.</div>
+<div id="tracks"></div>
+<section class="master">
+<h2>Choir mix</h2>
+<p>Play all recorded parts together, or export them as one WAV audio file.</p>
+<div class="controls">
+<button id="playAll">▶ Play choir</button>
+<button id="stopAll" class="secondary" disabled>■ Stop</button>
+<button id="export" class="secondary">⬇ Export WAV</button>
+</div>
+<div id="masterStatus" class="status" aria-live="polite">No recordings yet.</div>
+</section>
+<footer>Free to use. No account, subscription or in-app purchase. This is a browser-based mixer, not a Play Store APK. In Chrome, use ⋮ → Add to Home screen to keep it like an app. Keep this page open until you export your mix.</footer>
+<script>
+const names = ["Soprano","Alto","Tenor","Bass"];
+const tracks = names.map((name,i)=>({name,blob:null,buffer:null,volume:0.85}));
+const root=document.getElementById("tracks");
+const status=document.getElementById("masterStatus");
+let audioCtx=null, activeSources=[];
+function getCtx(){if(!audioCtx) audioCtx=new (window.AudioContext||window.webkitAudioContext)();return audioCtx;}
+function setMaster(msg){status.textContent=msg;}
+function render(){
+ root.innerHTML="";
+ tracks.forEach((t,i)=>{
+  const card=document.createElement("section");card.className="track";
+  card.innerHTML=`<h2>${t.name}</h2>
+  <div class="controls">
+   <button class="record">● Record ${t.name}</button>
+   <button class="stop danger" disabled>■ Stop</button>
+   <button class="listen secondary" ${t.blob?"":"disabled"}>▶ Listen</button>
+   <button class="clear secondary" ${t.blob?"":"disabled"}>Clear</button>
+  </div>
+  <label>Volume: <span class="volval">${Math.round(t.volume*100)}%</span></label>
+  <input class="volume" type="range" min="0" max="150" value="${Math.round(t.volume*100)}">
+  <div class="status">${t.blob?"Recording ready":"Not recorded yet"}</div>`;
+  const rec=card.querySelector(".record"),stop=card.querySelector(".stop"),listen=card.querySelector(".listen"),clear=card.querySelector(".clear"),slider=card.querySelector(".volume"),volval=card.querySelector(".volval"),line=card.querySelector(".status");
+  let recorder=null,chunks=[],stream=null;
+  rec.onclick=async()=>{
+   try{
+    if(!navigator.mediaDevices?.getUserMedia||!window.MediaRecorder) throw new Error("This browser does not support audio recording. Please use Chrome on Android.");
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:true,autoGainControl:false}});
+    chunks=[];rec.disabled=true;stop.disabled=false;line.textContent="Recording…";
+    recorder=new MediaRecorder(stream);
+    recorder.ondataavailable=e=>{if(e.data.size)chunks.push(e.data)};
+    recorder.onstop=async()=>{
+      t.blob=new Blob(chunks,{type:recorder.mimeType||"audio/webm"});
+      try{t.buffer=await getCtx().decodeAudioData(await t.blob.arrayBuffer());line.textContent="Recording ready";}catch(e){line.textContent="Saved, but this browser could not decode it. Try Chrome.";}
+      stream.getTracks().forEach(x=>x.stop());stream=null;
+      rec.disabled=false;stop.disabled=true;listen.disabled=!t.buffer;clear.disabled=false;
+      updateMaster();
+    };
+    recorder.start();
+    // Overdub: play already recorded parts from the beginning while the new part is recorded.
+    const ctx=getCtx();await ctx.resume();
+    const now=ctx.currentTime+0.12;
+    tracks.forEach((other,j)=>{if(j!==i&&other.buffer){const src=ctx.createBufferSource(),gain=ctx.createGain();src.buffer=other.buffer;gain.gain.value=other.volume;src.connect(gain).connect(ctx.destination);src.start(now);}});
+    line.textContent="Recording. Earlier parts are playing—use headphones.";
+   }catch(err){line.textContent=err.message||"Could not start microphone.";rec.disabled=false;stop.disabled=true;if(stream)stream.getTracks().forEach(x=>x.stop());}
+  };
+  stop.onclick=()=>{if(recorder&&recorder.state!=="inactive")recorder.stop();};
+  listen.onclick=()=>playOne(i,line);
+  clear.onclick=()=>{t.blob=null;t.buffer=null;render();updateMaster();};
+  slider.oninput=()=>{t.volume=Number(slider.value)/100;volval.textContent=slider.value+"%";};
+  root.appendChild(card);
+ });
+}
+function playOne(i,line){
+ const t=tracks[i];if(!t.buffer)return;
+ const ctx=getCtx();ctx.resume();const src=ctx.createBufferSource(),g=ctx.createGain();src.buffer=t.buffer;g.gain.value=t.volume;src.connect(g).connect(ctx.destination);src.start();
+ line.textContent="Playing…";src.onended=()=>line.textContent="Recording ready";
+}
+function updateMaster(){const n=tracks.filter(t=>t.buffer).length;setMaster(n?`${n} of 4 parts ready.`:"No recordings yet.");}
+function stopPlayback(){activeSources.forEach(s=>{try{s.stop()}catch(e){}});activeSources=[];document.getElementById("stopAll").disabled=true;}
+document.getElementById("playAll").onclick=async()=>{
+ const ctx=getCtx();await ctx.resume();stopPlayback();let started=false;
+ tracks.forEach(t=>{if(t.buffer){const src=ctx.createBufferSource(),g=ctx.createGain();src.buffer=t.buffer;g.gain.value=t.volume;src.connect(g).connect(ctx.destination);activeSources.push(src);}});
+ if(!activeSources.length){setMaster("Record at least one part first.");return;}
+ const when=ctx.currentTime+0.08;activeSources.forEach(s=>s.start(when));document.getElementById("stopAll").disabled=false;setMaster("Playing your choir mix…");
+};
+document.getElementById("stopAll").onclick=()=>{stopPlayback();setMaster("Playback stopped.");};
+document.getElementById("export").onclick=async()=>{
+ const ready=tracks.filter(t=>t.buffer);if(!ready.length){setMaster("Record at least one part before exporting.");return;}
+ setMaster("Preparing WAV file…");
+ try{
+  const sampleRate=44100;
+  const length=Math.max(...ready.map(t=>t.buffer.length));
+  const offline=new OfflineAudioContext(2,length,sampleRate);
+  tracks.forEach(t=>{if(t.buffer){const src=offline.createBufferSource(),g=offline.createGain();src.buffer=t.buffer;g.gain.value=t.volume;src.connect(g).connect(offline.destination);src.start(0);}});
+  const mixed=await offline.startRendering();
+  const wav=encodeWav(mixed);
+  const url=URL.createObjectURL(wav),a=document.createElement("a");a.href=url;a.download="my-four-part-choir.wav";a.click();
+  setMaster("WAV exported. Check your Downloads folder.");
+  setTimeout(()=>URL.revokeObjectURL(url),10000);
+ }catch(e){setMaster("Export failed in this browser. Try again in Chrome.");}
+};
+function encodeWav(buffer){
+ const channels=buffer.numberOfChannels,sr=buffer.sampleRate,frames=buffer.length;
+ const bytes=44+frames*channels*2,view=new DataView(new ArrayBuffer(bytes));
+ const write=(o,s)=>{for(let i=0;i<s.length;i++)view.setUint8(o+i,s.charCodeAt(i));};
+ write(0,"RIFF");view.setUint32(4,bytes-8,true);write(8,"WAVE");write(12,"fmt ");view.setUint32(16,16,true);view.setUint16(20,1,true);view.setUint16(22,channels,true);view.setUint32(24,sr,true);view.setUint32(28,sr*channels*2,true);view.setUint16(32,channels*2,true);view.setUint16(34,16,true);write(36,"data");view.setUint32(40,frames*channels*2,true);
+ let offset=44;
+ for(let i=0;i<frames;i++)for(let c=0;c<channels;c++){let x=Math.max(-1,Math.min(1,buffer.getChannelData(c)[i]));view.setInt16(offset,x<0?x*32768:x*32767,true);offset+=2;}
+ return new Blob([view],{type:"audio/wav"});
+}
+render();
+</script>
+</body></html>
